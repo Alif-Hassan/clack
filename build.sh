@@ -2,7 +2,7 @@
 # Builds Clack.app into ./build. Usage: ./build.sh [--install]
 set -e
 VERSION=${VERSION:-1.0.0}
-BUNDLE_ID=${BUNDLE_ID:-io.github.clack}
+BUNDLE_ID=${BUNDLE_ID:-io.github.alif-hassan.clack}
 # Signing identity: "-" (ad-hoc) unless SIGN_ID is set to a Developer ID, e.g.
 #   SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./build.sh
 SIGN_ID=${SIGN_ID:--}
