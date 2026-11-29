@@ -1,6 +1,15 @@
-# Clack
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Clack app icon">
+</p>
 
-Mechanical keyboard sounds for your Mac. Clack lives in the menu bar and plays a switch sound for every key you press, in any app.
+<h1 align="center">Clack</h1>
+
+<p align="center">
+  Mechanical keyboard sounds for your Mac.<br>
+  <a href="https://github.com/Alif-Hassan/clack/releases/latest"><b>Download for macOS</b></a>
+</p>
+
+Clack lives in the menu bar and plays a switch sound for every key you press, in any app.
 
 Every sound is synthesized in real time. There are no audio samples, and nothing you type is stored or sent anywhere.
 
@@ -17,12 +26,51 @@ Every sound is synthesized in real time. There are no audio samples, and nothing
 
 ## Install
 
-1. Download `Clack-x.y.z.dmg` from [Releases](../../releases).
-2. Open it and drag **Clack** to **Applications**.
-3. Open Clack. macOS will say it can't verify the developer, because this build isn't notarized yet. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
-4. When asked, turn on Clack under **System Settings → Privacy & Security → Input Monitoring**. Clack only uses this to know *that* a key was pressed, so it can play a sound.
+**Requirements:** macOS 14 Sonoma or later, on an Apple Silicon or Intel Mac.
 
-Requires macOS 14 Sonoma or later. Runs natively on Apple Silicon and Intel.
+### 1. Download
+
+Go to the [latest release](https://github.com/Alif-Hassan/clack/releases/latest) and download **`Clack-x.y.z.dmg`** under **Assets**.
+
+### 2. Move it to Applications
+
+Open the DMG and drag **Clack** onto the **Applications** folder. Then eject the DMG.
+
+### 3. Open it the first time
+
+This build isn't notarized by Apple yet, so macOS blocks it the first time:
+
+1. Open **Clack** from Applications. macOS says it can't verify the app. Click **Done** (or **OK**).
+2. Open **System Settings → Privacy & Security** and scroll down to the **Security** section.
+3. Next to *"Clack" was blocked to protect your Mac*, click **Open Anyway**, then confirm with your password or Touch ID.
+
+You only do this once.
+
+**If there's no Open Anyway button**, or macOS says Clack "is damaged", open **Terminal** and run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Clack.app
+```
+
+This removes the "downloaded from the internet" flag macOS puts on the app. Then open Clack again.
+
+### 4. Allow Input Monitoring
+
+Clack needs this to know *that* a key was pressed so it can play a sound.
+
+1. When Clack asks, click **Open System Settings**. Or go to **System Settings → Privacy & Security → Input Monitoring** yourself.
+2. Turn on **Clack**. If it isn't listed, click **+** and choose **Clack** from Applications.
+3. If macOS asks you to quit and reopen Clack, do so.
+
+Start typing. You should hear it. The keycap icon in the menu bar opens the sound packs and settings.
+
+### Uninstall
+
+Quit Clack from its menu bar icon, delete **Clack** from Applications, and remove it from the Input Monitoring list.
+
+## Privacy
+
+Clack runs entirely on your Mac. It doesn't connect to the internet, has no account, and doesn't record or store what you type. It only uses which key was pressed, to choose the sound's pitch and stereo position, and keeps simple counts like typing speed for the pet.
 
 ## Build from source
 
