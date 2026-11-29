@@ -102,3 +102,7 @@ Clack started as an interactive Claude Artifact, a web page used to design the s
 | `Sources/Pet.swift` | Typing stats and the keycap pet |
 | `Sources/main.swift` | Menu bar app and menu |
 | `Tools/make_icon.swift` | Generates `Resources/Clack.icns` |
+
+## License
+
+[MIT](LICENSE) © 2026 Alif Hassan
