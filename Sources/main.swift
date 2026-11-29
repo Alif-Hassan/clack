@@ -10,6 +10,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var flash: String?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Only one copy may run, or every key would sound twice (e.g. opened from the DMG and from Applications).
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != me }) {
+            ClackLog.write("another copy is already running, quitting")
+            NSApp.terminate(nil)
+            return
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         menu.delegate = self
         statusItem.menu = menu
@@ -28,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let busy = MicMonitor.isMicInUse()
             if busy != SoundEngine.shared.micBusy { SoundEngine.shared.micBusy = busy; self?.updateIcon() }
             self?.startListening()
+            SoundEngine.shared.idleCheck()
         }
         if s.showPet { showPet() }
     }
@@ -43,6 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !perm && !askedPermission { askedPermission = true; kl.requestPermission() }
         if perm && kl.isRunning && tapMadeWithoutPermission && kl.eventsSeen == 0 {
             ClackLog.write("permission granted, rebuilding event tap")
+            kl.stop()
+        }
+        if !perm && kl.isRunning && !tapMadeWithoutPermission {
+            // Permission was turned off while running: the tap goes deaf, so show that and wait for it to return.
+            ClackLog.write("permission revoked, waiting for it to be granted again")
             kl.stop()
         }
         if !kl.isRunning {
@@ -252,6 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    func applicationWillTerminate(_ n: Notification) { Stats.shared.flush() }
 }
 
 let app = NSApplication.shared

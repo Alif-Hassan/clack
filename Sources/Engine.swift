@@ -85,6 +85,10 @@ final class SoundEngine {
     private let renderQueue = DispatchQueue(label: "clack.render", qos: .userInitiated)
     var songIndex = 0
     var micBusy = false
+    private var lastPlay = Date()
+    private var idlePaused = false
+    /// Seconds without a sound before the audio engine is paused to save power.
+    static let idleTimeout: TimeInterval = 20
 
     private init() {
         for _ in 0..<32 {
@@ -95,12 +99,14 @@ final class SoundEngine {
         }
         engine.mainMixerNode.outputVolume = Float(Settings.shared.volume)
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.start()
+            guard let self, !self.idlePaused else { return }   // a paused engine restarts on the next key instead
+            self.start()
         }
         start()
     }
 
     func start() {
+        idlePaused = false
         do {
             if !engine.isRunning { try engine.start() }
             voices.forEach { if !$0.isPlaying { $0.play() } }
@@ -108,6 +114,14 @@ final class SoundEngine {
         } catch {
             ClackLog.write("audio engine failed to start: \(error)")
         }
+    }
+
+    /// Called every second. Pauses the engine while muted or after a quiet spell, so the audio
+    /// hardware can sleep; play() starts it again on the next key.
+    func idleCheck() {
+        guard engine.isRunning, isQuiet || Date().timeIntervalSince(lastPlay) > SoundEngine.idleTimeout else { return }
+        engine.pause()
+        idlePaused = true
     }
 
     func setVolume(_ v: Double) { engine.mainMixerNode.outputVolume = Float(v) }
@@ -184,6 +198,7 @@ final class SoundEngine {
             }
         }
         guard let b = buf else { return }
+        lastPlay = Date()
         if !engine.isRunning { start() }
         let v = voices[nextVoice]
         nextVoice = (nextVoice + 1) % voices.count
@@ -218,6 +233,7 @@ final class KeyListener {
     func stop() {
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
         tap = nil
+        eventsSeen = 0
     }
 
     @discardableResult
@@ -238,6 +254,21 @@ final class KeyListener {
         return true
     }
 
+    /// Left and right modifier bits (IOKit NX_DEVICE*KEYMASK), so holding one Shift does not hide the other.
+    private static let deviceBits: [UInt16: UInt64] = [59: 0x1, 56: 0x2, 60: 0x4, 55: 0x8, 54: 0x10, 58: 0x20, 61: 0x40, 62: 0x2000]
+    private static let genericBits: [UInt16: CGEventFlags] = [56: .maskShift, 60: .maskShift, 55: .maskCommand, 54: .maskCommand,
+                                                              58: .maskAlternate, 61: .maskAlternate, 59: .maskControl, 62: .maskControl, 63: .maskSecondaryFn]
+
+    /// Whether this flagsChanged event pressed (true) or released (false) the modifier key, or nil if unknown.
+    static func modifierIsDown(_ code: UInt16, _ flags: CGEventFlags) -> Bool? {
+        let raw = flags.rawValue
+        if let bit = deviceBits[code], raw & 0x207F != 0 || !flags.contains(genericBits[code]!) {
+            return raw & bit != 0
+        }
+        guard let generic = genericBits[code] else { return nil }
+        return flags.contains(generic)
+    }
+
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
@@ -254,23 +285,14 @@ final class KeyListener {
         case .keyUp:
             onKey?(code, false, flags)
         case .flagsChanged:
-            let mask: CGEventFlags
-            switch code {
-            case 56, 60: mask = .maskShift
-            case 55, 54: mask = .maskCommand
-            case 58, 61: mask = .maskAlternate
-            case 59, 62: mask = .maskControl
-            case 63: mask = .maskSecondaryFn
-            case 57:
+            if code == 57 {   // Caps Lock reports one event per press
                 onKey?(code, true, flags); onKey?(code, false, flags)
                 lastFlags = flags
                 return
-            default: return
             }
-            let down = flags.contains(mask) && !lastFlags.contains(mask)
-            let up = !flags.contains(mask) && lastFlags.contains(mask)
+            guard let down = KeyListener.modifierIsDown(code, flags) else { return }
             lastFlags = flags
-            if down { onKey?(code, true, flags) } else if up { onKey?(code, false, flags) }
+            onKey?(code, down, flags)
         default: break
         }
     }
@@ -291,12 +313,45 @@ enum ClackLog {
 // MARK: - Microphone-in-use monitor (quiet during calls)
 
 enum MicMonitor {
+    /// True when another app is recording from any input. Asks Core Audio per process, so Clack's own
+    /// output never counts, even on headsets and AirPods where input and output are one device.
     static func isMicInUse() -> Bool {
+        if let busy = anyOtherProcessRecording() { return busy }
+        return defaultInputRunning()
+    }
+
+    private static func anyOtherProcessRecording() -> Bool? {
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(sys, &addr, 0, nil, &size) == noErr else { return nil }
+        var procs = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(sys, &addr, 0, nil, &size, &procs) == noErr else { return nil }
+        let me = getpid()
+        for p in procs {
+            var pid: pid_t = 0, running: UInt32 = 0
+            var s1 = UInt32(MemoryLayout<pid_t>.size), s2 = UInt32(MemoryLayout<UInt32>.size)
+            var a1 = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var a2 = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            guard AudioObjectGetPropertyData(p, &a1, 0, nil, &s1, &pid) == noErr, pid != me,
+                  AudioObjectGetPropertyData(p, &a2, 0, nil, &s2, &running) == noErr else { continue }
+            if running != 0 { return true }
+        }
+        return false
+    }
+
+    /// Fallback when per-process info is unavailable: only trusted for input-only devices,
+    /// because a combined headset device also runs whenever Clack itself is playing.
+    private static func defaultInputRunning() -> Bool {
         var dev = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
                                               mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr, dev != 0 else { return false }
+        var out = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var outSize: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(dev, &out, 0, nil, &outSize) == noErr && outSize > 0 { return false }
         var running: UInt32 = 0
         size = UInt32(MemoryLayout<UInt32>.size)
         addr.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere

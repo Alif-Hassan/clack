@@ -17,6 +17,9 @@ enum Mood: String {
         case .stretch: return "Time to stretch"
         }
     }
+    /// Moods drawn with moving parts; they only happen while typing. Every other mood, including the
+    /// long idle "asleep", is a still image, so an idle pet costs no CPU.
+    var animates: Bool { [.fire, .sweat, .munch, .party].contains(self) }
 }
 
 // MARK: - Stats, WPM and mood
@@ -29,13 +32,45 @@ final class Stats: ObservableObject {
     @Published var mood: Mood = .happy
     @Published var pressTick = 0
 
-    private(set) var xp: Int { get { d.integer(forKey: "xp") } set { d.set(newValue, forKey: "xp") } }
-    private(set) var total: Int { get { d.integer(forKey: "total") } set { d.set(newValue, forKey: "total") } }
-    private(set) var bestEver: Int { get { d.integer(forKey: "bestEver") } set { d.set(newValue, forKey: "bestEver") } }
-    private(set) var streak: Int { get { d.integer(forKey: "streak") } set { d.set(newValue, forKey: "streak") } }
-    private var lastDay: String { get { d.string(forKey: "lastDay") ?? "" } set { d.set(newValue, forKey: "lastDay") } }
-    var keysToday: Int { d.integer(forKey: "keys-" + Stats.dayKey()) }
-    var bestToday: Int { d.integer(forKey: "best-" + Stats.dayKey()) }
+    // Kept in memory and written to UserDefaults by flush(), so a keystroke does no disk work.
+    private(set) var xp: Int
+    private(set) var total: Int
+    private(set) var bestEver: Int
+    private(set) var streak: Int
+    private var lastDay: String
+    private var statsDay: String
+    private(set) var keysToday: Int
+    private(set) var bestToday: Int
+    private var dirty = false, lastFlush = Date()
+
+    private init() {
+        xp = d.integer(forKey: "xp"); total = d.integer(forKey: "total")
+        bestEver = d.integer(forKey: "bestEver"); streak = d.integer(forKey: "streak")
+        lastDay = d.string(forKey: "lastDay") ?? ""
+        statsDay = Stats.dayKey()
+        keysToday = d.integer(forKey: "keys-" + statsDay); bestToday = d.integer(forKey: "best-" + statsDay)
+        // Only today's counts are shown, so drop older per-day keys instead of keeping one per day forever.
+        for k in d.dictionaryRepresentation().keys where (k.hasPrefix("keys-") || k.hasPrefix("best-")) && !k.hasSuffix(statsDay) {
+            d.removeObject(forKey: k)
+        }
+    }
+
+    /// Writes the counters to UserDefaults. Called every few seconds while typing and when the app quits.
+    func flush() {
+        guard dirty else { return }
+        d.set(xp, forKey: "xp"); d.set(total, forKey: "total"); d.set(bestEver, forKey: "bestEver")
+        d.set(streak, forKey: "streak"); d.set(lastDay, forKey: "lastDay")
+        d.set(keysToday, forKey: "keys-" + statsDay); d.set(bestToday, forKey: "best-" + statsDay)
+        dirty = false; lastFlush = Date()
+    }
+
+    /// Starts a new day's counts once the date changes.
+    private func rollDay(_ today: String) {
+        guard today != statsDay else { return }
+        flush()
+        d.removeObject(forKey: "keys-" + statsDay); d.removeObject(forKey: "best-" + statsDay)
+        statsDay = today; keysToday = 0; bestToday = 0; dirty = true
+    }
     var level: Int { Int((Double(xp) / 40).squareRoot()) + 1 }
     var xpIntoLevel: (Int, Int) { let a = 40 * (level - 1) * (level - 1), b = 40 * level * level; return (xp - a, b - a) }
 
@@ -49,13 +84,25 @@ final class Stats: ObservableObject {
     private var partyUntil = Date.distantPast, dizzyUntil = Date.distantPast, munchUntil = Date.distantPast, stretchUntil = Date.distantPast
     private var activeStart = Date(), lastActive = Date.distantPast, breakShown = false
 
+    private static let dayFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
+    private static var cachedDay = "", cachedDayStarts = Date.distantFuture, cachedDayEnds = Date.distantPast
+    /// "yyyy-MM-dd" for the date. Today's value is cached until midnight, since it is needed on every keystroke.
     static func dayKey(_ date: Date = Date()) -> String {
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: date)
+        if date >= cachedDayStarts && date < cachedDayEnds { return cachedDay }
+        let s = dayFormatter.string(from: date)
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            cachedDay = s
+            cachedDayStarts = cal.startOfDay(for: date)
+            cachedDayEnds = cal.date(byAdding: .day, value: 1, to: cachedDayStarts)!
+        }
+        return s
     }
 
     func keyDown(_ code: UInt16) {
         let now = Date()
-        let today = Stats.dayKey()
+        let today = Stats.dayKey(now)
+        rollDay(today)
         if lastDay != today {
             let y = Stats.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: now)!)
             streak = lastDay == y ? streak + 1 : 1
@@ -63,7 +110,7 @@ final class Stats: ObservableObject {
         }
         let before = level
         xp += 1; total += 1
-        d.set(keysToday + 1, forKey: "keys-" + today)
+        keysToday += 1; dirty = true
         if level > before { partyUntil = now.addingTimeInterval(3.2); onLevelUp?(level) }
         if KeyMap.isText(code) { textTimes.append(now) }
         recent.append(now); recent.removeAll { now.timeIntervalSince($0) > 0.4 }
@@ -78,13 +125,14 @@ final class Stats: ObservableObject {
 
     func tick() {
         let now = Date()
+        if dirty && now.timeIntervalSince(lastFlush) > 5 { flush() }
         textTimes.removeAll { now.timeIntervalSince($0) > 8 }
         let target = textTimes.count >= 4 ? Int((Double(textTimes.count) / 5 * (60.0 / 8)).rounded()) : 0
         let newWpm = Int((Double(wpm) + Double(target - wpm) * 0.35).rounded())
         if newWpm != wpm { wpm = newWpm }
         if textTimes.count >= 20 {
-            if wpm > bestToday { d.set(wpm, forKey: "best-" + Stats.dayKey()) }
-            if wpm > bestEver { bestEver = wpm }
+            if wpm > bestToday { bestToday = wpm; dirty = true }
+            if wpm > bestEver { bestEver = wpm; dirty = true }
         }
         if Settings.shared.breakReminders && !breakShown && now.timeIntervalSince(lastActive) < 300 && now.timeIntervalSince(activeStart) > 25 * 60 {
             breakShown = true; stretchUntil = now.addingTimeInterval(20); onBreak?()
@@ -109,12 +157,14 @@ final class Stats: ObservableObject {
 
 struct PetView: View {
     @ObservedObject var stats: Stats
+    @ObservedObject var visibility: PetVisibility
     @State private var pressed = false
     var onHide: () -> Void
 
     var body: some View {
         VStack(spacing: 2) {
-            TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
+            // Still moods draw once; moving ones redraw at 10 fps, and nothing redraws while the pet is covered.
+            TimelineView(.animation(minimumInterval: 0.1, paused: !visibility.visible || !stats.mood.animates)) { ctx in
                 Canvas { g, size in
                     let k = min(size.width / 160, size.height / 170)
                     g.scaleBy(x: k, y: k)
@@ -225,8 +275,8 @@ struct PetView: View {
         case .asleep:
             stroke(&g, quad((57, 84), (64, 92), (71, 84))); stroke(&g, quad((89, 84), (96, 92), (103, 84)))
             g.fill(circle(80, 106, 3.5), with: .color(ink))
-            let ph = t.truncatingRemainder(dividingBy: 2.2) / 2.2
-            g.draw(Text("z").font(.system(size: 18, weight: .heavy)).foregroundColor(.gray.opacity(1 - ph)), at: CGPoint(x: 122 + ph * 10, y: 44 - ph * 18))
+            g.draw(Text("z").font(.system(size: 14, weight: .heavy)).foregroundColor(.gray.opacity(0.9)), at: CGPoint(x: 116, y: 60))
+            g.draw(Text("z").font(.system(size: 19, weight: .heavy)).foregroundColor(.gray.opacity(0.6)), at: CGPoint(x: 130, y: 44))
         case .party:
             for x in [64.0, 96.0] { g.draw(Text("★").font(.system(size: 16)).foregroundColor(ink), at: CGPoint(x: x, y: 84)) }
             var m = quad((64, 99), (80, 118), (96, 99)); m.closeSubpath(); g.fill(m, with: .color(ink))
@@ -247,8 +297,13 @@ final class DraggableHostingView<Content: View>: NSHostingView<Content> {
     override var mouseDownCanMoveWindow: Bool { true }
 }
 
+/// Whether the pet window is actually on screen (not covered, display not asleep, screen not locked).
+final class PetVisibility: ObservableObject { @Published var visible = true }
+
 final class PetWindow {
     private var panel: NSPanel?
+    private let visibility = PetVisibility()
+    private var occlusionObserver: NSObjectProtocol?
 
     func show(onHide: @escaping () -> Void) {
         if panel == nil {
@@ -262,7 +317,12 @@ final class PetWindow {
             p.isMovableByWindowBackground = true
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             p.hidesOnDeactivate = false
-            p.contentView = DraggableHostingView(rootView: PetView(stats: Stats.shared, onHide: onHide))
+            p.contentView = DraggableHostingView(rootView: PetView(stats: Stats.shared, visibility: visibility, onHide: onHide))
+            occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: p, queue: .main) { [weak self, weak p] _ in
+                guard let self, let p else { return }
+                let v = p.occlusionState.contains(.visible)
+                if v != self.visibility.visible { self.visibility.visible = v }
+            }
             if !p.setFrameUsingName("ClackPet"), let screen = NSScreen.main {
                 let f = screen.visibleFrame
                 p.setFrameOrigin(NSPoint(x: f.maxX - 160, y: f.minY + 20))

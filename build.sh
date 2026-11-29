@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds Clack.app into ./build. Usage: ./build.sh [--install]
 set -e
-VERSION=${VERSION:-1.0.0}
+VERSION=${VERSION:-1.1.0}
 BUNDLE_ID=${BUNDLE_ID:-io.github.alif-hassan.clack}
 # Signing identity: "-" (ad-hoc) unless SIGN_ID is set to a Developer ID, e.g.
 #   SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./build.sh
@@ -36,6 +36,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Clack</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSMultipleInstancesProhibited</key><true/>
 </dict>
 </plist>
 PLIST
